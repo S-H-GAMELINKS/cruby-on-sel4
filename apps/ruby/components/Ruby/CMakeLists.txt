@@ -64,6 +64,13 @@ set(CRUBY_TRANS_LIB "${CRUBY_BUILD_DIR}/enc/libtrans.a")
 # json/parser and json/generator.
 set(CRUBY_EXTS "io/console,io/wait,json,json/*")
 
+# The compiler flags CRuby is built with. The optimisation level has to be given
+# here: configure puts its own -O3 in $(cflags), but the generated Makefile
+# compiles with $(CFLAGS) alone, and once CFLAGS comes from the environment
+# nothing adds $(cflags) to it. Without -O3 here the interpreter is built at -O0.
+# The value matches CRuby's default optflags.
+set(CRUBY_CFLAGS "--sysroot=${CMAKE_SYSROOT} -m64 -D__KERNEL_64__ -march=nehalem -O3 -fno-fast-math")
+
 ExternalProject_Add(
     cruby_external
     PREFIX "${CRUBY_PREFIX}"
@@ -78,7 +85,7 @@ ExternalProject_Add(
         ${CMAKE_COMMAND} -E env
             "CC=${CMAKE_C_COMPILER}"
             "CPPFLAGS=--sysroot=${CMAKE_SYSROOT} -I${CRUBY_MUSL_STAGE}/include"
-            "CFLAGS=--sysroot=${CMAKE_SYSROOT} -m64 -D__KERNEL_64__ -march=nehalem"
+            "CFLAGS=${CRUBY_CFLAGS}"
             "LDFLAGS=--sysroot=${CMAKE_SYSROOT} -L${CRUBY_MUSL_STAGE}/lib -static"
             "LIBS=${CRUBY_MUSL_STAGE}/lib/libc.a"
         "${CRUBY_SRC_DIR}/configure"
@@ -151,8 +158,13 @@ ExternalProject_Add(
 # that was never built. Recording the list in a file and making configure
 # depend on it closes that gap. file(CONFIGURE) only touches the file when the
 # contents differ, so an unchanged list costs nothing.
+#
+# The compiler flags are recorded alongside, so that changing them configures
+# again. That alone does not recompile anything: CRuby's objects depend on their
+# sources and headers, not on the flags in the Makefile. A build tree whose
+# objects predate a flag change has to be removed by hand.
 set(CRUBY_EXTS_STAMP "${CRUBY_PREFIX}/configure-exts.txt")
-file(CONFIGURE OUTPUT "${CRUBY_EXTS_STAMP}" CONTENT "${CRUBY_EXTS}\n")
+file(CONFIGURE OUTPUT "${CRUBY_EXTS_STAMP}" CONTENT "${CRUBY_EXTS}\n${CRUBY_CFLAGS}\n")
 ExternalProject_Add_StepDependencies(cruby_external configure "${CRUBY_EXTS_STAMP}")
 
 add_library(cruby_static STATIC IMPORTED GLOBAL)
@@ -278,6 +290,12 @@ DeclareCAmkESComponent(
         src/stub/ruby_syscall_proc.c
         src/stub/ruby_syscall_random.c
         src/stub/ruby_syscall_tty.c
+    # The build type is Debug, which compiles at -O0. The console parses every
+    # byte written to it and repaints glyphs pixel by pixel, once per frame, so
+    # this component is optimised on its own; the kernel and the other
+    # components keep their debug build.
+    C_FLAGS
+        -O2
     INCLUDES
         "${CRUBY_BUILD_DIR}/.ext/include/x86_64-linux-musl"
         "${CRUBY_SRC_DIR}/include"

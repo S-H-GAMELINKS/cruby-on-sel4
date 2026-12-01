@@ -507,24 +507,100 @@ def render_bullets(items, start_row)
   row + 1
 end
 
+# Syntax colours, after VS Code's Dark+ theme, as xterm 256 colour indexes. The
+# frame is grey so that it stands apart from the code inside it.
+CODE_FRAME = '38;5;244'
+CODE_PLAIN = '38;5;252'
+CODE_COLORS = {
+  comment: '38;5;114',  # green
+  string: '38;5;180',   # orange
+  number: '38;5;151',   # pale green
+  keyword: '38;5;176',  # pink: control flow
+  storage: '38;5;75',   # blue: declarations
+  type: '38;5;79',      # teal
+  function: '38;5;222', # yellow
+  constant: '38;5;117'  # light blue: macros and constants
+}.freeze
+
+CODE_CONTROL = %w[
+  if else elsif unless while until for do return break continue next goto switch
+  case when default begin rescue ensure end then yield raise
+].freeze
+CODE_STORAGE = %w[
+  static const extern inline volatile struct union enum typedef sizeof def class
+  module self nil true false NULL
+].freeze
+CODE_TYPES = %w[
+  void char short int long float double signed unsigned bool size_t ssize_t
+  off_t time_t clockid_t va_list uint8_t uint16_t uint32_t uint64_t int8_t
+  int16_t int32_t int64_t uintptr_t intptr_t
+].freeze
+
+CODE_TOKEN = %r{
+  (?<comment>/\*.*?(?:\*/|\z)|//.*|\#(?!\s*(?:include|define|ifdef|ifndef|endif|if|else|pragma)\b).*)
+  |(?<preproc>\#\s*\w+)
+  |(?<string>"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)
+  |(?<number>\b(?:0x\h+|\d+(?:\.\d+)?)\w*)
+  |(?<word>[A-Za-z_]\w*[?!]?)
+  |(?<other>.)
+}mx
+
+# The kind of a bare word, by its spelling and by whether a call follows it.
+def code_word_kind(word, rest)
+  return :keyword if CODE_CONTROL.include?(word)
+  return :storage if CODE_STORAGE.include?(word)
+  return :type if CODE_TYPES.include?(word) || word.end_with?('_t')
+  return :constant if word.match?(/\A[A-Z][A-Z0-9_]+\z/)
+  return :function if rest.match?(/\A\s*\(/)
+  nil
+end
+
+# One line of code with colour escapes around each token. The line arrives
+# already fitted to the box, so the escapes take no columns of their own.
+def highlight_code(line)
+  out = +''
+  pos = 0
+  current = nil
+  line.scan(CODE_TOKEN) do
+    m = Regexp.last_match
+    text = m[0]
+    kind =
+      if m[:comment] then :comment
+      elsif m[:preproc] then :storage
+      elsif m[:string] then :string
+      elsif m[:number] then :number
+      elsif m[:word] then code_word_kind(text, line[m.end(0)..])
+      end
+    color = CODE_COLORS.fetch(kind, CODE_PLAIN)
+    # Only a change of colour is written, which keeps the console's input short.
+    out << "\x1b[#{color}m" unless color == current
+    out << text
+    current = color
+    pos = m.end(0)
+  end
+  out << line[pos..] if pos < line.length
+  out
+end
+
 def render_code(lines, start_row)
   return start_row if lines.nil? || lines.empty?
 
   step = font_rows(CODE_MODE)
   rule = '+' + ('-' * (code_box_w - 2)) + '+'
-  write_at(start_row, content_col, rule, CODE_MODE, '36')
+  write_at(start_row, content_col, rule, CODE_MODE, CODE_FRAME)
   row = start_row + step
 
   # A line too long for the box is wrapped rather than cut, so nothing written in
   # the deck goes missing; breaking it by hand reads better.
   lines.flat_map { |line| wrap_text(line, code_inner_w) }.each do |line|
     break if row + step - 1 > body_last_row
-    write_at(row, content_col, '| ' + fit(line, code_inner_w) + ' |', CODE_MODE, '36')
+    text = "| #{highlight_code(fit(line, code_inner_w))}\x1b[#{CODE_FRAME}m |"
+    write_at(row, content_col, text, CODE_MODE, CODE_FRAME)
     row += step
   end
 
   if row + step - 1 <= SCREEN_H - 4
-    write_at(row, content_col, rule, CODE_MODE, '36')
+    write_at(row, content_col, rule, CODE_MODE, CODE_FRAME)
     row += step
   end
 
